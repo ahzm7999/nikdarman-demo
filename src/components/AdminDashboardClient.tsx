@@ -54,7 +54,16 @@ import {
   toEnglishDigits,
   toPersianDigits,
 } from "@/lib/jalali";
-import { notifyClinicSync, subscribeClinicSync } from "@/lib/sync";
+import { logoutDemoAdmin } from "@/lib/client-auth";
+import {
+  createAppointmentClient,
+  loadClientDb,
+  resetClientDemoDb,
+  updateAppointmentClient,
+  updateDoctorClient,
+  updatePatientClient,
+} from "@/lib/client-db";
+import { subscribeClinicSync } from "@/lib/sync";
 import {
   Appointment,
   AppointmentStatus,
@@ -146,28 +155,32 @@ export function AdminDashboardClient({ initialDb }: AdminDashboardClientProps) {
     }, 4500);
   };
 
-  const refreshData = useCallback(async (silent = true) => {
+  const refreshData = useCallback((silent = true) => {
     if (!silent) setRefreshing(true);
-    try {
-      const res = await fetch("/api/clinic", { cache: "no-store" });
-      if (!res.ok) return;
-      const fresh: DatabaseSchema = await res.json();
-      setDb(fresh);
-    } finally {
-      if (!silent) setRefreshing(false);
+    const fresh = loadClientDb();
+    setDb(fresh);
+    if (!silent) {
+      setTimeout(() => setRefreshing(false), 250);
     }
   }, []);
 
   useEffect(() => {
+    const loaded = loadClientDb();
+    setDb(loaded);
+    const map: Record<string, { visitFee: string; sharePercent: string }> = {};
+    for (const d of loaded.doctors) {
+      map[d.id] = {
+        visitFee: String(d.visitFee),
+        sharePercent: String(d.doctorSharePercent),
+      };
+    }
+    setDoctorDrafts(map);
+
     const unsub = subscribeClinicSync(() => {
       refreshData(true);
     });
-    const interval = setInterval(() => {
-      refreshData(true);
-    }, 4000);
     return () => {
       unsub();
-      clearInterval(interval);
     };
   }, [refreshData]);
 
@@ -178,10 +191,23 @@ export function AdminDashboardClient({ initialDb }: AdminDashboardClientProps) {
     if (updated) setViewingPatient(updated);
   }, [db.patients, viewingPatient]);
 
-  const handleLogout = async () => {
-    await fetch("/api/auth/logout", { method: "POST" });
+  const handleLogout = () => {
+    logoutDemoAdmin();
     router.push("/admin/login");
-    router.refresh();
+  };
+
+  const handleResetDemoData = () => {
+    const fresh = resetClientDemoDb();
+    setDb(fresh);
+    const map: Record<string, { visitFee: string; sharePercent: string }> = {};
+    for (const d of fresh.doctors) {
+      map[d.id] = {
+        visitFee: String(d.visitFee),
+        sharePercent: String(d.doctorSharePercent),
+      };
+    }
+    setDoctorDrafts(map);
+    showToast("داده‌های سامانه به حالت پیش‌فرض اولیه بازنشانی شد.");
   };
 
   // ==================== FINANCIAL & KPI CALCULATIONS ====================
@@ -365,49 +391,34 @@ export function AdminDashboardClient({ initialDb }: AdminDashboardClientProps) {
     });
   }, [db.appointments, recDoctorFilter, recStatusFilter, recSearch]);
 
-  const handleQuickStatusChange = async (
+  const handleQuickStatusChange = (
     apt: Appointment,
     newStatus: AppointmentStatus
   ) => {
     if (apt.status === newStatus) return;
     setBusyAptId(apt.id);
-    try {
-      const res = await fetch(`/api/appointments/${apt.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: newStatus }),
-      });
-      if (res.ok) {
-        await refreshData(true);
-        notifyClinicSync(`status_${newStatus}`);
-        showToast(
-          `وضعیت نوبت ${apt.trackingCode} (${apt.patientName}) به «${STATUS_META[newStatus].shortLabel}» تغییر یافت و در پورتال بیمار همگام شد.`
-        );
-      }
-    } finally {
-      setBusyAptId(null);
+    const res = updateAppointmentClient(apt.id, { status: newStatus });
+    if ("appointment" in res) {
+      refreshData(true);
+      showToast(
+        `وضعیت نوبت ${apt.trackingCode} (${apt.patientName}) به «${STATUS_META[newStatus].shortLabel}» تغییر یافت و در پورتال بیمار همگام شد.`
+      );
     }
+    setBusyAptId(null);
   };
 
-  const handleSendReminderSms = async (apt: Appointment) => {
+  const handleSendReminderSms = (apt: Appointment) => {
     setBusyAptId(apt.id);
-    try {
-      const res = await fetch(`/api/appointments/${apt.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "send_sms" }),
-      });
-      if (res.ok) {
-        await refreshData(true);
-        showToast(
-          `پیامک یادآور نوبت برای «${apt.patientName}» به شماره ${toPersianDigits(
-            apt.phone
-          )} با موفقیت ارسال شد.`
-        );
-      }
-    } finally {
-      setBusyAptId(null);
+    const res = updateAppointmentClient(apt.id, { action: "send_sms" });
+    if ("appointment" in res) {
+      refreshData(true);
+      showToast(
+        `پیامک یادآور نوبت برای «${apt.patientName}» به شماره ${toPersianDigits(
+          apt.phone
+        )} با موفقیت ارسال شد.`
+      );
     }
+    setBusyAptId(null);
   };
 
   const openPrescriptionModal = (apt: Appointment) => {
@@ -433,33 +444,25 @@ export function AdminDashboardClient({ initialDb }: AdminDashboardClientProps) {
     setRxMarkCompleted(true);
   };
 
-  const handleSavePrescription = async (e: React.FormEvent) => {
+  const handleSavePrescription = (e: React.FormEvent) => {
     e.preventDefault();
     if (!rxModalApt) return;
     setSavingRx(true);
-    try {
-      const res = await fetch(`/api/appointments/${rxModalApt.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          visitDiagnosis: rxDiagnosis,
-          visitNotes: rxNotes,
-          prescriptionItems: rxItems,
-          markCompleted: rxMarkCompleted,
-        }),
-      });
-      if (res.ok) {
-        const targetCode = rxModalApt.trackingCode;
-        setRxModalApt(null);
-        await refreshData(true);
-        notifyClinicSync("prescription_updated");
-        showToast(
-          `شرح حال و نسخه الکترونیک نوبت ${targetCode} ثبت شد و در پرونده بیمار قابل مشاهده است.`
-        );
-      }
-    } finally {
-      setSavingRx(false);
+    const res = updateAppointmentClient(rxModalApt.id, {
+      visitDiagnosis: rxDiagnosis,
+      visitNotes: rxNotes,
+      prescriptionItems: rxItems,
+      markCompleted: rxMarkCompleted,
+    });
+    if ("appointment" in res) {
+      const targetCode = rxModalApt.trackingCode;
+      setRxModalApt(null);
+      refreshData(true);
+      showToast(
+        `شرح حال و نسخه الکترونیک نوبت ${targetCode} ثبت شد و در پرونده بیمار قابل مشاهده است.`
+      );
     }
+    setSavingRx(false);
   };
 
   // Walk-in Modal Helpers
@@ -507,7 +510,7 @@ export function AdminDashboardClient({ initialDb }: AdminDashboardClientProps) {
     );
   }, [wiSelectedDoctor, wiServiceId, wiBaseIns, wiSuppIns]);
 
-  const handleCreateWalkIn = async (e: React.FormEvent) => {
+  const handleCreateWalkIn = (e: React.FormEvent) => {
     e.preventDefault();
     if (!wiSelectedDoctor) return;
     if (!wiTime) {
@@ -516,46 +519,37 @@ export function AdminDashboardClient({ initialDb }: AdminDashboardClientProps) {
     }
     setSavingWalkIn(true);
     setWiError(null);
-    try {
-      const res = await fetch("/api/appointments", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          doctorId: wiSelectedDoctor.id,
-          serviceId: wiServiceId,
-          visitType: "in_person",
-          date: wiDate,
-          time: wiTime,
-          patientName: wiName,
-          nationalId: wiNationalId,
-          phone: wiPhone,
-          symptoms: "مراجعه حضوری به پذیرش کلینیک (Walk-in)",
-          baseInsurance: wiBaseIns,
-          suppInsurance: wiSuppIns,
-          initialStatus: wiDate === TODAY_JALALI ? "checked_in" : "reserved",
-          bloodGroup: wiBlood,
-          allergyNote: wiAllergy,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setWiError(json.error || "خطا در ثبت پذیرش حضوری.");
-        setSavingWalkIn(false);
-        return;
-      }
-      setWalkInOpen(false);
-      setWiName("");
-      setWiNationalId("");
-      setWiPhone("");
-      setWiAllergy("");
-      await refreshData(true);
-      notifyClinicSync("walk_in_created");
-      showToast(
-        `پذیرش حضوری بیمار با کد رهگیری ${json.appointment.trackingCode} ثبت شد و به صف انتظار اضافه گردید.`
-      );
-    } finally {
+    const result = createAppointmentClient({
+      doctorId: wiSelectedDoctor.id,
+      serviceId: wiServiceId,
+      visitType: "in_person",
+      date: wiDate,
+      time: wiTime,
+      patientName: wiName,
+      nationalId: wiNationalId,
+      phone: wiPhone,
+      symptoms: "مراجعه حضوری به پذیرش کلینیک (Walk-in)",
+      baseInsurance: wiBaseIns,
+      suppInsurance: wiSuppIns,
+      initialStatus: wiDate === TODAY_JALALI ? "checked_in" : "reserved",
+      bloodGroup: wiBlood,
+      allergyNote: wiAllergy,
+    });
+    if ("error" in result) {
+      setWiError(result.error);
       setSavingWalkIn(false);
+      return;
     }
+    setWalkInOpen(false);
+    setWiName("");
+    setWiNationalId("");
+    setWiPhone("");
+    setWiAllergy("");
+    refreshData(true);
+    showToast(
+      `پذیرش حضوری بیمار با کد رهگیری ${result.appointment.trackingCode} ثبت شد و به صف انتظار اضافه گردید.`
+    );
+    setSavingWalkIn(false);
   };
 
   // ==================== PATIENTS EHR TAB HELPERS ====================
@@ -571,73 +565,52 @@ export function AdminDashboardClient({ initialDb }: AdminDashboardClientProps) {
     );
   }, [db.patients, patientSearch]);
 
-  const handleAddPatientAllergy = async () => {
+  const handleAddPatientAllergy = () => {
     if (!viewingPatient || !newAllergyInput.trim()) return;
     const updatedList = [
-      ...viewingPatient.allergies.filter(
-        (a) => !a.includes("بدون حساسیت")
-      ),
+      ...viewingPatient.allergies.filter((a) => !a.includes("بدون حساسیت")),
       newAllergyInput.trim(),
     ];
-    const res = await fetch(`/api/patients/${viewingPatient.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ allergies: updatedList }),
+    const res = updatePatientClient(viewingPatient.id, {
+      allergies: updatedList,
     });
-    if (res.ok) {
+    if ("patient" in res) {
       setNewAllergyInput("");
-      await refreshData(true);
-      notifyClinicSync("patient_allergy_updated");
+      refreshData(true);
       showToast("حساسیت دارویی جدید در پرونده الکترونیک بیمار ثبت شد.");
     }
   };
 
   // ==================== DOCTORS & SHIFTS ACTIONS ====================
-  const handleToggleDoctorActive = async (doc: Doctor) => {
+  const handleToggleDoctorActive = (doc: Doctor) => {
     setSavingDocId(doc.id);
-    try {
-      const res = await fetch(`/api/doctors/${doc.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ isActive: !doc.isActive }),
-      });
-      if (res.ok) {
-        await refreshData(true);
-        notifyClinicSync("doctor_status_changed");
-        showToast(
-          `وضعیت ${doc.name} به «${
-            !doc.isActive ? "فعال و آماده پذیرش" : "در مرخصی"
-          }» تغییر یافت.`
-        );
-      }
-    } finally {
-      setSavingDocId(null);
+    const res = updateDoctorClient(doc.id, { isActive: !doc.isActive });
+    if ("doctor" in res) {
+      refreshData(true);
+      showToast(
+        `وضعیت ${doc.name} به «${
+          !doc.isActive ? "فعال و آماده پذیرش" : "در مرخصی"
+        }» تغییر یافت.`
+      );
     }
+    setSavingDocId(null);
   };
 
-  const handleSaveDoctorFinancials = async (doc: Doctor) => {
+  const handleSaveDoctorFinancials = (doc: Doctor) => {
     const draft = doctorDrafts[doc.id];
     if (!draft) return;
     setSavingDocId(doc.id);
-    try {
-      const res = await fetch(`/api/doctors/${doc.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          visitFee: toEnglishDigits(draft.visitFee),
-          doctorSharePercent: toEnglishDigits(draft.sharePercent),
-        }),
-      });
-      if (res.ok) {
-        await refreshData(true);
-        notifyClinicSync("doctor_tariff_updated");
-        showToast(
-          `تعرفه ویزیت و درصد تسویه ${doc.name} با موفقیت بروزرسانی و در محاسبات مالی اعمال شد.`
-        );
-      }
-    } finally {
-      setSavingDocId(null);
+    const res = updateDoctorClient(doc.id, {
+      visitFee: toEnglishDigits(draft.visitFee),
+      doctorSharePercent: toEnglishDigits(draft.sharePercent),
+    });
+    if ("doctor" in res) {
+      refreshData(true);
+      showToast(
+        `تعرفه ویزیت و درصد تسویه ${doc.name} با موفقیت بروزرسانی و در محاسبات مالی اعمال شد.`
+      );
     }
+    setSavingDocId(null);
   };
 
   // ==================== CSV (UTF-8 BOM) PERSIAN EXCEL EXPORT ====================
@@ -854,15 +827,16 @@ export function AdminDashboardClient({ initialDb }: AdminDashboardClientProps) {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => refreshData(false)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition-colors whitespace-nowrap"
+              onClick={handleResetDemoData}
+              title="بازنشانی داده‌های آزمایشی به وضعیت اولیه"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-amber-300 transition-colors whitespace-nowrap shrink-0"
             >
               <RefreshCw
-                className={`w-3.5 h-3.5 text-teal-400 ${
+                className={`w-3.5 h-3.5 text-amber-300 shrink-0 ${
                   refreshing ? "animate-spin" : ""
                 }`}
               />
-              <span className="hidden md:inline">بروزرسانی</span>
+              <span className="hidden md:inline">بازنشانی داده‌ها</span>
             </button>
 
             <Link

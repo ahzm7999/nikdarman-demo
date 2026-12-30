@@ -33,7 +33,11 @@ import {
   SUPP_INSURANCE_LABELS,
 } from "@/lib/constants";
 import { formatToman, toPersianDigits } from "@/lib/jalali";
-import { notifyClinicSync, subscribeClinicSync } from "@/lib/sync";
+import {
+  lookupPatientClient,
+  updateAppointmentClient,
+} from "@/lib/client-db";
+import { subscribeClinicSync } from "@/lib/sync";
 import { Appointment, AppointmentStatus, PatientEHR } from "@/lib/types";
 import { NikDarmanLogo } from "./MedicalIllustrations";
 
@@ -79,52 +83,41 @@ export function PatientPortalClient({
   const [cancelling, setCancelling] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  const fetchLookup = useCallback(
-    async (q: string, silent = false) => {
-      if (!q.trim()) return;
+  const fetchLookup = useCallback((q: string, silent = false) => {
+    if (!q.trim()) return;
+    if (!silent) {
+      setLoading(true);
+      setErrorMsg(null);
+    }
+    const result = lookupPatientClient(q.trim());
+    if ("error" in result) {
       if (!silent) {
-        setLoading(true);
-        setErrorMsg(null);
+        setErrorMsg(result.error);
+        setData(null);
+        setLoading(false);
       }
-      try {
-        const res = await fetch(
-          `/api/patients/lookup?q=${encodeURIComponent(q.trim())}`,
-          { cache: "no-store" }
-        );
-        const json = await res.json();
-        if (!res.ok) {
-          if (!silent) {
-            setErrorMsg(json.error || "اطلاعاتی با این کد یافت نشد.");
-            setData(null);
-          }
-          return;
-        }
-        setData(json);
-        setErrorMsg(null);
-        setSelectedAptId((prevId) => {
-          if (json.primaryAppointment && !silent) {
-            return json.primaryAppointment.id;
-          }
-          const stillExists = json.allAppointments?.some(
-            (a: Appointment) => a.id === prevId
-          );
-          if (stillExists) return prevId;
-          return json.primaryAppointment?.id || null;
-        });
-      } catch {
-        if (!silent) {
-          setErrorMsg("خطا در برقراری ارتباط با سرور پرونده الکترونیک.");
-        }
-      } finally {
-        if (!silent) setLoading(false);
+      return;
+    }
+    const json = result.data;
+    setData(json);
+    setErrorMsg(null);
+    setSelectedAptId((prevId) => {
+      if (json.primaryAppointment && !silent) {
+        return json.primaryAppointment.id;
       }
-    },
-    []
-  );
+      const stillExists = json.allAppointments?.some(
+        (a: Appointment) => a.id === prevId
+      );
+      if (stillExists) return prevId;
+      return json.primaryAppointment?.id || null;
+    });
+    if (!silent) setLoading(false);
+  }, []);
 
-  // Live Real-time Sync via BroadcastChannel + 3.5s Polling
+  // Live Real-time Sync via localStorage + BroadcastChannel
   useEffect(() => {
     if (!activeQuery) return;
+    fetchLookup(activeQuery, true);
     const unsub = subscribeClinicSync(() => {
       fetchLookup(activeQuery, true);
     });
@@ -160,27 +153,21 @@ export function PatientPortalClient({
     );
   }, [data, selectedAptId]);
 
-  const handleCancelAppointment = async () => {
+  const handleCancelAppointment = () => {
     if (!currentAppointment) return;
     setCancelling(true);
-    try {
-      const res = await fetch(`/api/appointments/${currentAppointment.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: "cancelled" }),
-      });
-      if (res.ok) {
-        setConfirmCancel(false);
-        setToastMsg(
-          `نوبت ${currentAppointment.trackingCode} با موفقیت لغو شد و سانس آن در تقویم آزاد گردید.`
-        );
-        setTimeout(() => setToastMsg(null), 5000);
-        notifyClinicSync("patient_cancelled");
-        await fetchLookup(activeQuery, true);
-      }
-    } finally {
-      setCancelling(false);
+    const result = updateAppointmentClient(currentAppointment.id, {
+      status: "cancelled",
+    });
+    if ("appointment" in result) {
+      setConfirmCancel(false);
+      setToastMsg(
+        `نوبت ${currentAppointment.trackingCode} با موفقیت لغو شد و سانس آن در تقویم آزاد گردید.`
+      );
+      setTimeout(() => setToastMsg(null), 5000);
+      fetchLookup(activeQuery, true);
     }
+    setCancelling(false);
   };
 
   // Build 5-Stage Visual Timeline state

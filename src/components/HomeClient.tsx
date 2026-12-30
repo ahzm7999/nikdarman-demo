@@ -30,6 +30,7 @@ import {
   getDoctorNextAvailableSlot,
   toPersianDigits,
 } from "@/lib/jalali";
+import { loadClientDb } from "@/lib/client-db";
 import { subscribeClinicSync } from "@/lib/sync";
 import { Appointment, DepartmentId, Doctor } from "@/lib/types";
 import { BookingWizard } from "./BookingWizard";
@@ -78,19 +79,14 @@ export function HomeClient({
   const bookingSectionRef = useRef<HTMLElement | null>(null);
   const doctorsSectionRef = useRef<HTMLElement | null>(null);
 
-  const refreshLive = useCallback(async () => {
-    try {
-      const res = await fetch("/api/clinic", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data.doctors) setDoctors(data.doctors);
-      if (data.appointments) setAppointments(data.appointments);
-    } catch {
-      // Ignore network hiccup
-    }
+  const refreshLive = useCallback(() => {
+    const data = loadClientDb();
+    setDoctors(data.doctors);
+    setAppointments(data.appointments);
   }, []);
 
   useEffect(() => {
+    refreshLive();
     const unsub = subscribeClinicSync(() => {
       refreshLive();
     });

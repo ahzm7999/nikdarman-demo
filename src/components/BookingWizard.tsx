@@ -44,7 +44,8 @@ import {
   toEnglishDigits,
   toPersianDigits,
 } from "@/lib/jalali";
-import { notifyClinicSync, subscribeClinicSync } from "@/lib/sync";
+import { createAppointmentClient, loadClientDb } from "@/lib/client-db";
+import { subscribeClinicSync } from "@/lib/sync";
 import {
   Appointment,
   BaseInsuranceId,
@@ -116,16 +117,10 @@ export function BookingWizard({
     useState<Appointment | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const refreshLiveDb = useCallback(async () => {
-    try {
-      const res = await fetch("/api/clinic", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data.doctors) setDoctors(data.doctors);
-      if (data.appointments) setAppointments(data.appointments);
-    } catch {
-      // Ignore transient network errors
-    }
+  const refreshLiveDb = useCallback(() => {
+    const data = loadClientDb();
+    setDoctors(data.doctors);
+    setAppointments(data.appointments);
   }, []);
 
   useEffect(() => {
@@ -305,46 +300,36 @@ export function BookingWizard({
     setIsPaying(true);
     setErrorMessage(null);
 
-    try {
-      const res = await fetch("/api/appointments", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          doctorId: selectedDoctor.id,
-          serviceId: selectedService.id,
-          visitType,
-          date: selectedDate,
-          time: selectedTime,
-          patientName: patientName.trim(),
-          nationalId: toEnglishDigits(nationalId).trim(),
-          phone: toEnglishDigits(phone).trim(),
-          symptoms:
-            symptoms.trim() ||
-            `مراجعه جهت ${selectedService.title}`,
-          baseInsurance,
-          suppInsurance,
-        }),
-      });
+    await new Promise((resolve) => setTimeout(resolve, 420));
 
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMessage(data.error || "خطا در ثبت نهایی نوبت.");
-        if (res.status === 409) {
-          await refreshLiveDb();
-          setStep(2);
-        }
-        setIsPaying(false);
-        return;
+    const result = createAppointmentClient({
+      doctorId: selectedDoctor.id,
+      serviceId: selectedService.id,
+      visitType,
+      date: selectedDate,
+      time: selectedTime,
+      patientName: patientName.trim(),
+      nationalId: toEnglishDigits(nationalId).trim(),
+      phone: toEnglishDigits(phone).trim(),
+      symptoms:
+        symptoms.trim() || `مراجعه جهت ${selectedService.title}`,
+      baseInsurance,
+      suppInsurance,
+    });
+
+    if ("error" in result) {
+      setErrorMessage(result.error);
+      if (result.conflict) {
+        refreshLiveDb();
+        setStep(2);
       }
-
-      setBookedAppointment(data.appointment);
-      await refreshLiveDb();
-      notifyClinicSync("new_appointment");
-    } catch {
-      setErrorMessage("خطا در ارتباط با سرور کلینیک. لطفاً مجدداً تلاش کنید.");
-    } finally {
       setIsPaying(false);
+      return;
     }
+
+    setBookedAppointment(result.appointment);
+    refreshLiveDb();
+    setIsPaying(false);
   };
 
   const handleResetWizard = () => {

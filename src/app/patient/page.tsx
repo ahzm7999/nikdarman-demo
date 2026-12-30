@@ -1,46 +1,40 @@
-import React from "react";
-import { readDb } from "@/lib/db";
-import { toEnglishDigits } from "@/lib/jalali";
+"use client";
+
+import React, { Suspense } from "react";
+import { useSearchParams } from "next/navigation";
+import { INITIAL_SEED_DATA } from "@/lib/seed-data";
+import { lookupPatientClient } from "@/lib/client-db";
 import { Navbar } from "@/components/Navbar";
 import { PatientPortalClient } from "@/components/PatientPortalClient";
 import { Footer } from "@/components/Footer";
 
-export const dynamic = "force-dynamic";
+function PatientPortalInner() {
+  const searchParams = useSearchParams();
+  const codeParam = searchParams.get("code")?.trim() || "ND-1405-401";
+  const seedLookup = lookupPatientClient(codeParam, INITIAL_SEED_DATA);
+  const initialData = "data" in seedLookup ? seedLookup.data : null;
 
-export default function PatientPortalPage({
-  searchParams,
-}: {
-  searchParams?: { code?: string };
-}) {
-  const db = readDb();
-  const initialQuery = searchParams?.code?.trim() || "ND-1405-401";
-  const normalized = toEnglishDigits(initialQuery).toUpperCase();
-
-  const matchedApt =
-    db.appointments.find(
-      (a) =>
-        a.trackingCode.toUpperCase() === normalized ||
-        a.nationalId === normalized
-    ) || db.appointments[0];
-
-  const targetNationalId = matchedApt?.nationalId || "";
-  const allAppointments = db.appointments.filter(
-    (a) => a.nationalId === targetNationalId
+  return (
+    <PatientPortalClient
+      initialQuery={codeParam}
+      initialData={initialData}
+    />
   );
-  const patientEhr =
-    db.patients.find((p) => p.nationalId === targetNationalId) || null;
+}
 
+export default function PatientPortalPage() {
   return (
     <>
       <Navbar />
-      <PatientPortalClient
-        initialQuery={initialQuery}
-        initialData={{
-          primaryAppointment: matchedApt || null,
-          allAppointments,
-          patientEhr,
-        }}
-      />
+      <Suspense
+        fallback={
+          <main className="flex-1 py-12 max-w-7xl w-full mx-auto px-4 text-center text-sm font-bold text-slate-500">
+            در حال بارگذاری پرونده الکترونیک بیمار...
+          </main>
+        }
+      >
+        <PatientPortalInner />
+      </Suspense>
       <Footer />
     </>
   );

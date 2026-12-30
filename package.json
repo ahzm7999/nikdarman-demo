@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "next dev -p 3006",
     "build": "next build",
-    "start": "next start -p 3006",
+    "postbuild": "node scripts/postbuild-static.mjs",
+    "serve:demo": "node scripts/serve-demo.mjs",
+    "deploy": "gh-pages -d out -t",
     "lint": "next lint"
   },
   "dependencies": {
